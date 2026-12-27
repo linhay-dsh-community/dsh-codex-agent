@@ -376,6 +376,17 @@ test('extractSystemPrompt and collectDshTools project DSH configuration', () => 
   })
   assert.deepEqual(projected.tools.map((tool) => tool.name), ['base_tool', 'dsh_echo_probe'])
   assert.deepEqual(projected.nameMap, { base_tool: 'base_tool', dsh_echo_probe: 'dsh_echo_probe' })
+  const mcp = collectDshTools({
+    tools: [
+      { name: 'mcp__magpie-artifacts__artifact_check', description: 'MCP tool', parameters: { type: 'object', properties: {} } },
+      { name: 'mcp', description: 'Reserved name', parameters: { type: 'object', properties: {} } },
+    ],
+  })
+  assert.deepEqual(mcp.tools.map((tool) => tool.name), ['dsh_mcp__magpie-artifacts__artifact_check', 'dsh_mcp'])
+  assert.deepEqual(mcp.nameMap, {
+    'dsh_mcp__magpie-artifacts__artifact_check': 'mcp__magpie-artifacts__artifact_check',
+    dsh_mcp: 'mcp',
+  })
 })
 
 test('stream sends DSH system prompt and tools to Codex and executes item/tool/call through DSH tools', async () => {

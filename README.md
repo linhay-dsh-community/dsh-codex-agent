@@ -15,7 +15,7 @@
 - `stream(options)` 把 DSH 模型请求映射为 Codex turn：
   - 将 DSH 选中的 `options.model` 和 `options.reasoningEffort` 分别作为 `model` / `effort` 传给 `turn/start`，切换模型或推理强度从下一次请求生效；历史遗留的别名模型 `codex`（`modelId` 配置）不传 `model`，使用 Codex 自身配置默认值。
   - 从 `messages` 中的 `role: 'system'` 消息和 `options.system` 提取 DSH system prompt（保留全部 text block），作为 `developerInstructions` 传给 `thread/start` / `thread/resume`；DSH 人设、身份与行为约束不再丢失。
-  - 把 `options.tools`（或 `options.toolHistory` 的 tools + updates）投影为 Codex `dynamicTools`；名字不合法时清洗并保留反向映射。Codex 通过实验协议 `initialize.capabilities.experimentalApi = true` 接受动态工具。
+  - 把 `options.tools`（或 `options.toolHistory` 的 tools + updates）投影为 Codex `dynamicTools`；名字不合法时清洗并保留反向映射，DSH 的 `mcp__*` 工具会加 `dsh_` 前缀避开 Codex 保留命名空间（调用回 DSH 时仍还原原工具名）。Codex 通过实验协议 `initialize.capabilities.experimentalApi = true` 接受动态工具。
   - Codex 发来的 `item/tool/call` 会按原始工具名构造 `ToolCallBlock`，调用 DSH `ctx.tools.execute({ calls, signal, agent })`（带 session 绑定的 DSH `agent`，保留 DSH 工具作用域与审批）；结果 content blocks 转成 `contentItems`，`isError` 转成 `success: false`。
   - 取 `messages` 尾部连续 `user` 消息的 `text` 块作为本轮输入（Codex 自己维护 thread 历史）。
   - 按 `options.sessionId` 绑定持久 Codex thread：首次 `thread/start`，后续 `thread/resume`；状态落在 `${stateDir:-$DSH_HOME/codex-agent}/state.json`，跨 DSH / app-server 重启仍可恢复；resume 失败会自动回退新开 thread 并记录告警。thread 绑定会记录 DSH system prompt + dynamicTools 的指纹；同一会话里 DSH 配置变化时会自动新开 Codex thread，确保 Codex 始终使用最新 DSH 配置。
@@ -95,8 +95,9 @@ codex app-server --stdio   # 能等待 JSON-RPC 输入即可
 
 ## 验证
 
-- `node --test test/*.test.mjs`：22 项通过（假 app-server 子进程）——Codex 模型目录与推理强度映射、配置默认强度、选中的 model/effort 透传到 `turn/start`、DSH 请求到 Codex turn 的流式块与 usage 映射、DSH system prompt 注入与 dynamicTools 投影、`item/tool/call` 回到 DSH `ctx.tools.execute`（带 agent 与工具名映射）、配置变化重建 thread、cwd/agent 服务解析与审批桥接、辅助请求 ephemeral thread 不落盘、失败码映射、thread 复用与跨驱动重启 resume、并发与 abort/interrupt 兜底、审批 accept/decline/cancel、server 崩溃恢复、resume 失败回退。
+- `node --test test/*.test.mjs`：22 项通过（假 app-server 子进程）——Codex 模型目录与推理强度映射、配置默认强度、选中的 model/effort 透传到 `turn/start`、DSH 请求到 Codex turn 的流式块与 usage 映射、DSH system prompt 注入与 dynamicTools 投影、`item/tool/call` 回到 DSH `ctx.tools.execute`（带 agent 与工具名映射）、配置变化重建 thread、DSH `mcp__*` / `mcp` 保留名清洗映射、cwd/agent 服务解析与审批桥接、辅助请求 ephemeral thread 不落盘、失败码映射、thread 复用与跨驱动重启 resume、并发与 abort/interrupt 兜底、审批 accept/decline/cancel、server 崩溃恢复、resume 失败回退。
 - 真实 Codex 0.180.0：`model/list` 返回 25 个模型及各自推理强度；通过适配器选 `gpt-6.2-sol` + `high` 发起真实 turn 返回 `EFFORT_OK`；同一 thread `thread/resume` 保留上下文（第一轮记住 `PINEAPPLE-42`，第二轮答出 `PINEAPPLE-42`）。
 - 真实 DSH Desktop 0.4.0-rc.1 隔离 `headless` profile：
   - 探针插件注册 `DSH_PROBE_SYSTEM` 人设与 `dsh_echo_probe` 工具；通过 `codex` provider / `gpt-6.2-sol` 发起真实会话，模型按 DSH 人设调用 `dsh_echo_probe`，DSH 工具执行结果回到 Codex，最终输出 `PROBE: DSH_ECHO_RESULT:dsh-tool:hello-dsh-config`。
   - 另一个只挂 `codex-agent` 的 headless profile 请求 bash 工具执行 `echo DSH_BASH_OK_123`，真实 Codex 会话返回 `DSH_BASH_OK_123`。
+  - 真实 DSH Desktop 0.4.0-rc.1 桌面会话（带 magpie MCP 工具）通过 provider `Codex` / `GPT-6.2 Sol` 发起请求；曾复现 `dynamic tool name is reserved: mcp__magpie-artifacts__artifact_check`，清洗为 `dsh_mcp__magpie-artifacts__artifact_check` 后修复并通过真实会话验证。
