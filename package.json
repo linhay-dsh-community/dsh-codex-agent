@@ -1,0 +1,48 @@
+{
+  "name": "@linhey/dsh-codex-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH LlmAdapter that drives a real local Codex Agent (`codex app-server --stdio`) as a model provider: Codex model catalog with reasoning efforts, persistent Codex threads per DSH session, approvals, cancellation and token usage mapping.",
+  "license": "MIT",
+  "homepage": "https://github.com/linhay-dsh-community/dsh-codex-agent#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/linhay-dsh-community/dsh-codex-agent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/linhay-dsh-community/dsh-codex-agent/issues"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5 || ^0.4.0-rc.1"
+  },
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./driver": "./lib/driver.js",
+    "./llm-adapter": "./lib/llm-adapter.js",
+    "./app-server": "./lib/app-server.js",
+    "./jsonrpc": "./lib/jsonrpc.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "files": [
+    "index.js",
+    "runtime.js",
+    "lib/jsonrpc.js",
+    "lib/app-server.js",
+    "lib/driver.js",
+    "lib/llm-adapter.js",
+    "cordis.patch.yml",
+    "README.md",
+    "icon.svg",
+    "LICENSE"
+  ]
+}

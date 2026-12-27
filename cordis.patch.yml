@@ -1,0 +1,22 @@
+- insert:
+    - id: codex-agent
+      name: '@linhey/dsh-codex-agent'
+      config:
+        provider: codex
+        modelId: codex
+        modelName: Codex
+        displayName: Codex
+        contextWindow: 200000
+        defaultReasoningEffort: ''
+        modelCatalogTtlMs: 300000
+        command: ''
+        codexModel: ''
+        approvalPolicy: on-request
+        sandbox: workspace-write
+        requestTimeoutMs: 120000
+        turnTimeoutMs: 1800000
+        interruptGraceMs: 5000
+        idleEvictMs: 900000
+        maxServers: 4
+        unattendedApproval: decline
+        stateDir: ''
