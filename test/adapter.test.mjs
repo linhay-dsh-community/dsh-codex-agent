@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CodexAgentDriver } from '../lib/driver.js'
 import {
+  collectDshTools,
   createCodexLlmAdapter,
+  extractSystemPrompt,
   extractUserPrompt,
   mapCodexUsage,
 } from '../lib/llm-adapter.js'
@@ -55,7 +57,7 @@ function setup({ config = {}, ctx, stateDir } = {}) {
     config,
     provider: 'codex',
   })
-  return { adapter, driver, dir }
+  return { adapter, driver, dir, fakeStateFile }
 }
 
 async function drain(iterable) {
@@ -159,6 +161,7 @@ test('configured defaultReasoningEffort becomes the model default when supported
 test('stream maps a DSH request to a real Codex turn and emits text/usage/finish', async () => {
   const { adapter, driver, dir } = setup()
   try {
+    const tools = [{ name: 'ignored' }]
     const chunks = await drain(adapter.stream({
       provider: 'codex',
       model: 'codex',
@@ -168,7 +171,7 @@ test('stream maps a DSH request to a real Codex turn and emits text/usage/finish
         { role: 'assistant', content: [{ type: 'text', text: 'answer' }] },
         { role: 'user', content: [{ type: 'text', text: 'hello dsh' }] },
       ],
-      tools: [{ name: 'ignored' }],
+      tools,
     }))
     assert.deepEqual(chunks.map((chunk) => chunk.type), ['block-start', 'text-delta', 'block-end', 'usage', 'finish'])
     assert.equal(chunks[0].index, 0)
@@ -190,6 +193,7 @@ test('stream maps a DSH request to a real Codex turn and emits text/usage/finish
       model: 'codex',
       sessionId: 'sess-1',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'again' }] }],
+      tools,
     }))
     assert.match(second[1].text, /thread:thr_1\|turn:2\|\[resumed\]/)
   } finally {
@@ -353,6 +357,92 @@ test('adapter maps failures to LlmError codes and aborts cleanly', async () => {
       (error) => error instanceof StubLlmError && error.code === 'ABORTED',
     )
     assert.ok(dir)
+  } finally {
+    await driver.dispose()
+  }
+})
+
+test('extractSystemPrompt and collectDshTools project DSH configuration', () => {
+  assert.equal(extractSystemPrompt([
+    { role: 'system', content: [{ type: 'text', text: 'You are DSH.' }, { type: 'text', text: 'Follow policy.' }] },
+    { role: 'user', content: [{ type: 'text', text: 'hello' }] },
+  ], undefined), 'You are DSH.\nFollow policy.')
+  assert.equal(extractSystemPrompt([{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], 'One shot system'), 'One shot system')
+  const projected = collectDshTools({
+    toolHistory: {
+      tools: [{ name: 'base_tool', description: 'Base', parameters: { type: 'object', properties: {} } }],
+      updates: [{ additions: [{ name: 'dsh_echo_probe', description: 'Echo', parameters: { type: 'object', properties: { text: { type: 'string' } } } }] }],
+    },
+  })
+  assert.deepEqual(projected.tools.map((tool) => tool.name), ['base_tool', 'dsh_echo_probe'])
+  assert.deepEqual(projected.nameMap, { base_tool: 'base_tool', dsh_echo_probe: 'dsh_echo_probe' })
+})
+
+test('stream sends DSH system prompt and tools to Codex and executes item/tool/call through DSH tools', async () => {
+  const executed = []
+  const agent = { id: 'agent-1' }
+  const ctx = {
+    get(name) {
+      if (name === 'agents') return { get: (sessionId) => (sessionId === 'sess-tools' ? agent : undefined) }
+      if (name === 'tools') {
+        return {
+          execute: async ({ calls, signal, agent: callAgent }) => {
+            executed.push({ calls, signal, agent: callAgent })
+            return {
+              results: [{
+                callId: calls[0].id,
+                result: {
+                  isError: false,
+                  content: [{ type: 'text', text: 'DSH_ECHO_RESULT:dsh-tool:from-codex' }],
+                },
+              }],
+            }
+          },
+        }
+      }
+      return undefined
+    },
+  }
+  const { adapter, driver, fakeStateFile } = setup({ ctx })
+  try {
+    const tools = [{
+      name: 'dsh_echo_probe',
+      description: 'Echo text from DSH tools',
+      parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    }]
+    const chunks = await drain(adapter.stream({
+      provider: 'codex',
+      model: 'fake-model',
+      sessionId: 'sess-tools',
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'DSH_PERSONA_MARKER' }] },
+        { role: 'user', content: [{ type: 'text', text: '[dsh-tool:dsh_echo_probe]' }] },
+      ],
+      tools,
+    }))
+    assert.match(chunks[1].text, /DSH_ECHO_RESULT:dsh-tool:from-codex/)
+    assert.equal(executed.length, 1)
+    assert.equal(executed[0].agent, agent)
+    assert.equal(executed[0].calls[0].name, 'dsh_echo_probe')
+    assert.equal(executed[0].calls[0].arguments, JSON.stringify({ text: 'from-codex' }))
+    const state = JSON.parse(readFileSync(fakeStateFile, 'utf8'))
+    assert.equal(state.requests[0].developerInstructions, 'DSH_PERSONA_MARKER')
+    assert.deepEqual(state.requests[0].dynamicToolNames, ['dsh_echo_probe'])
+
+    const second = await drain(adapter.stream({
+      provider: 'codex',
+      model: 'fake-model',
+      sessionId: 'sess-tools',
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'DSH_PERSONA_MARKER_CHANGED' }] },
+        { role: 'user', content: [{ type: 'text', text: 'again' }] },
+      ],
+      tools,
+    }))
+    assert.match(second[1].text, /thread:thr_2\|turn:1/, 'changed DSH system prompt starts a fresh Codex thread')
+    const state2 = JSON.parse(readFileSync(fakeStateFile, 'utf8'))
+    assert.equal(state2.requests[1].method, 'thread/start')
+    assert.equal(state2.requests[1].developerInstructions, 'DSH_PERSONA_MARKER_CHANGED')
   } finally {
     await driver.dispose()
   }

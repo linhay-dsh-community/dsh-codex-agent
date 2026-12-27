@@ -1,10 +1,12 @@
 # @linhey/dsh-codex-agent
 
-把本机 Codex Agent（`codex app-server --stdio`）包成 DSH 标准 `LlmAdapter` 的插件：DSH 里直接选择 provider `Codex`、Codex 模型（如 `GPT-6.2 Sol`）和推理强度，每次模型调用都真实驱动一个 Codex turn，由 Codex 自己执行线程、工具、审批与沙箱。
+把本机 Codex Agent（`codex app-server --stdio`）包成 DSH 标准 `LlmAdapter` 的插件：DSH 里直接选择 provider `Codex`、Codex 模型（如 `GPT-6.2 Sol`）和推理强度，每次模型调用都真实驱动一个 Codex turn。
+
+**配置以 DSH 为准，Codex 只是 agent 调用层**：DSH 的 system prompt / 人设通过 `developerInstructions` 注入 Codex；DSH 提供的工具/MCP（`options.tools` / `toolHistory`）投影成 Codex `dynamicTools`；模型发起工具调用时，Codex 通过 `item/tool/call` 回到 DSH `ctx.tools.execute` 执行，因此工具作用域、审批、沙箱与身份上下文仍由 DSH 掌控。
 
 > 定位：**纯 DSH LlmAdapter**。不再提供模型工具（`codex_ask` 等）或对外服务，也不支持在 DSH 之外独立使用；无用的能力已砍掉。
 
-> 兼容：DSH `^0.3.0-rc.5 || ^0.4.0-rc.1`（`engines.dsh`）；已在 DSH `0.4.0-rc.1` 隔离 headless profile 实测模型目录、推理强度与真实会话。
+> 兼容：DSH `^0.3.0-rc.5 || ^0.4.0-rc.1`（`engines.dsh`）；已在 DSH `0.4.0-rc.1` 隔离 headless profile 实测模型目录、推理强度、真实会话、DSH 人设注入与 DSH 工具桥接。
 
 ## 做什么
 
@@ -12,9 +14,12 @@
 - `listModels` / `resolveModel` 从 Codex app-server 的 `model/list` 动态读取可见模型目录（当前 Codex 0.180 返回 25 个模型），并把每个模型公布的推理强度（`low` / `medium` / `high` / `xhigh` / `max` 等）转换为 DSH `reasoning` 元数据；默认 200,000 token 上下文窗口（可配 `contextWindow`）。目录结果缓存 5 分钟（`modelCatalogTtlMs`）。
 - `stream(options)` 把 DSH 模型请求映射为 Codex turn：
   - 将 DSH 选中的 `options.model` 和 `options.reasoningEffort` 分别作为 `model` / `effort` 传给 `turn/start`，切换模型或推理强度从下一次请求生效；历史遗留的别名模型 `codex`（`modelId` 配置）不传 `model`，使用 Codex 自身配置默认值。
+  - 从 `messages` 中的 `role: 'system'` 消息和 `options.system` 提取 DSH system prompt（保留全部 text block），作为 `developerInstructions` 传给 `thread/start` / `thread/resume`；DSH 人设、身份与行为约束不再丢失。
+  - 把 `options.tools`（或 `options.toolHistory` 的 tools + updates）投影为 Codex `dynamicTools`；名字不合法时清洗并保留反向映射。Codex 通过实验协议 `initialize.capabilities.experimentalApi = true` 接受动态工具。
+  - Codex 发来的 `item/tool/call` 会按原始工具名构造 `ToolCallBlock`，调用 DSH `ctx.tools.execute({ calls, signal, agent })`（带 session 绑定的 DSH `agent`，保留 DSH 工具作用域与审批）；结果 content blocks 转成 `contentItems`，`isError` 转成 `success: false`。
   - 取 `messages` 尾部连续 `user` 消息的 `text` 块作为本轮输入（Codex 自己维护 thread 历史）。
-  - 按 `options.sessionId` 绑定持久 Codex thread：首次 `thread/start`，后续 `thread/resume`；状态落在 `${stateDir:-$DSH_HOME/codex-agent}/state.json`，跨 DSH / app-server 重启仍可恢复；resume 失败会自动回退新开 thread 并记录告警。
-  - 带 `purpose` 的辅助请求（会话标题、摘要等）或没有 `sessionId` 的请求使用 `ephemeral: true` 的一次性 Codex thread，不写入会话绑定，也不污染持久 thread。
+  - 按 `options.sessionId` 绑定持久 Codex thread：首次 `thread/start`，后续 `thread/resume`；状态落在 `${stateDir:-$DSH_HOME/codex-agent}/state.json`，跨 DSH / app-server 重启仍可恢复；resume 失败会自动回退新开 thread 并记录告警。thread 绑定会记录 DSH system prompt + dynamicTools 的指纹；同一会话里 DSH 配置变化时会自动新开 Codex thread，确保 Codex 始终使用最新 DSH 配置。
+  - 带 `purpose` 的辅助请求（会话标题、摘要等）或没有 `sessionId` 的请求使用 `ephemeral: true` 的一次性 Codex thread，不写入会话绑定，也不污染持久 thread；这类请求不绑定 DSH 工具。
   - cwd 从 DSH `sessions` / `workingDirectory` 服务解析，回退 `cwd` 配置或 `process.cwd()`。
 - 同一个 DSH 会话同时只允许一个 Codex turn；并发请求以 `LlmError` 失败。
 - 取 Codex `final_answer` > `partial_answer` > 无 phase > 最新 agent message 作为最终回答。turn 完成后一次输出 `block-start` → `text-delta` → `block-end` → `usage` → `finish(stop)` 单个文本块（不做半截流式展示）。
@@ -77,16 +82,21 @@ codex app-server --stdio   # 能等待 JSON-RPC 输入即可
 
 ## 已知边界
 
-- 只支持文本模型调用，模型目录中的 `image` 模态不对外声明；DSH 传入的 `tools`、`system`、`temperature`、`maxTokens`、`stop` 等不转发，工具循环与系统行为由 Codex 自己负责。
+- 只支持文本模型调用，模型目录中的 `image` 模态不对外声明；DSH 传入的 `temperature`、`maxTokens`、`stop` 等采样参数仍不转发。
+- 系统提示词与工具（`system` / `tools` / `toolHistory`）已桥接；工具循环仍由 Codex 的 agent loop 驱动，但每次工具调用都会回到 DSH 执行。
+- Codex app-server 0.180 的 `isolatedDynamicTools` 模式在非空 Codex 配置下会因隔离校验失败，当前使用非 isolated `dynamicTools`：DSH 同名 dynamic tool 会覆盖 Codex 内置工具（实测 `bash` 覆盖成功），但 Codex 自身未与 DSH 同名的内置工具以及 `~/.codex/config.toml` 的 plugins/MCP 配置仍可能存在；未在 Codex 侧彻底屏蔽。
+- 同一会话里 DSH system prompt 或工具集合发生变化时，会新开 Codex thread（旧 thread 不再绑定），Codex 侧的历史上下文不会自动迁移。
 - 上下文窗口统一按 `contextWindow` 配置返回，不从 Codex 模型目录读取（`model/list` 协议未提供）。
 - 答案是 Codex turn 完成后的整段文本，不在 DSH 侧逐 token 流式呈现。
 - 同一 DSH 会话不并行执行多个 Codex turn。
 - 真实 app-server 在 thread 还没有 rollout（例如 turn 从未成功启动）时 `thread/resume` 会报 `no rollout found`，驱动会自动回退到 `thread/start` 并记录告警。
 - 需要本机已完成 Codex 登录 / provider 配置；未登录时 Codex 返回错误，适配器映射为 `LlmError` 抛出。
-- Codex 进程以 DSH 宿主用户身份运行，使用 Codex 自己的沙箱策略（默认 `workspace-write`）；它不是 DSH 文件沙箱的延伸。
+- Codex 进程以 DSH 宿主用户身份运行；DSH 工具执行仍走 DSH 的审批与沙箱上下文。
 
 ## 验证
 
-- `node --test test/*.test.mjs`：20 项通过（假 app-server 子进程）——Codex 模型目录与推理强度映射、配置默认强度、选中的 model/effort 透传到 `turn/start`、DSH 请求到 Codex turn 的流式块与 usage 映射、cwd/agent 服务解析与审批桥接、辅助请求 ephemeral thread 不落盘、失败码映射、thread 复用与跨驱动重启 resume、并发与 abort/interrupt 兜底、审批 accept/decline/cancel、server 崩溃恢复、resume 失败回退。
-- 真实 Codex 0.180.0：`model/list` 返回 25 个模型及各自推理强度；通过适配器选 `gpt-6.2-sol` + `high` 发起真实 turn 返回 `EFFORT_OK`，线程绑定模型更新为 `gpt-6.2-sol`。
-- 真实 DSH Desktop 0.3.0-rc.5 隔离 `headless` profile：目录探针确认 provider `codex` 返回 25 个模型，`gpt-6.2-sol` 的 `resolveModelInfo` 含 `low/medium/high/xhigh/max` 推理强度；运行真实会话返回 `MODELS_OK`。
+- `node --test test/*.test.mjs`：22 项通过（假 app-server 子进程）——Codex 模型目录与推理强度映射、配置默认强度、选中的 model/effort 透传到 `turn/start`、DSH 请求到 Codex turn 的流式块与 usage 映射、DSH system prompt 注入与 dynamicTools 投影、`item/tool/call` 回到 DSH `ctx.tools.execute`（带 agent 与工具名映射）、配置变化重建 thread、cwd/agent 服务解析与审批桥接、辅助请求 ephemeral thread 不落盘、失败码映射、thread 复用与跨驱动重启 resume、并发与 abort/interrupt 兜底、审批 accept/decline/cancel、server 崩溃恢复、resume 失败回退。
+- 真实 Codex 0.180.0：`model/list` 返回 25 个模型及各自推理强度；通过适配器选 `gpt-6.2-sol` + `high` 发起真实 turn 返回 `EFFORT_OK`；同一 thread `thread/resume` 保留上下文（第一轮记住 `PINEAPPLE-42`，第二轮答出 `PINEAPPLE-42`）。
+- 真实 DSH Desktop 0.4.0-rc.1 隔离 `headless` profile：
+  - 探针插件注册 `DSH_PROBE_SYSTEM` 人设与 `dsh_echo_probe` 工具；通过 `codex` provider / `gpt-6.2-sol` 发起真实会话，模型按 DSH 人设调用 `dsh_echo_probe`，DSH 工具执行结果回到 Codex，最终输出 `PROBE: DSH_ECHO_RESULT:dsh-tool:hello-dsh-config`。
+  - 另一个只挂 `codex-agent` 的 headless profile 请求 bash 工具执行 `echo DSH_BASH_OK_123`，真实 Codex 会话返回 `DSH_BASH_OK_123`。

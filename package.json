@@ -1,9 +1,9 @@
 {
   "name": "@linhey/dsh-codex-agent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "DSH LlmAdapter that drives a real local Codex Agent (`codex app-server --stdio`) as a model provider: Codex model catalog with reasoning efforts, persistent Codex threads per DSH session, approvals, cancellation and token usage mapping.",
+  "description": "DSH LlmAdapter that uses a real local Codex app-server as the agent execution layer while taking the DSH system prompt, persona and tools/MCP as the source of truth: dynamic tools bridged back to DSH tools, Codex model catalog with reasoning efforts, persistent threads per DSH session, approvals, cancellation and token usage mapping.",
   "license": "MIT",
   "homepage": "https://github.com/linhay-dsh-community/dsh-codex-agent#readme",
   "repository": {

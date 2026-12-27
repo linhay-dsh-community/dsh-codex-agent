@@ -5,11 +5,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
 const stateFile = process.env.FAKE_STATE_FILE || ''
-let state = { nextThread: 1, nextTurn: 1, threads: {} }
+let state = { nextThread: 1, nextTurn: 1, threads: {}, requests: [] }
 if (stateFile && existsSync(stateFile)) {
   try {
     const parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
-    if (parsed && typeof parsed === 'object') state = { ...state, ...parsed, threads: parsed.threads ?? {} }
+    if (parsed && typeof parsed === 'object') state = { ...state, ...parsed, threads: parsed.threads ?? {}, requests: Array.isArray(parsed.requests) ? parsed.requests : [] }
   } catch {}
 }
 const save = () => {
@@ -76,6 +76,23 @@ async function runTurn({ threadId, turnId, text, resumed, turnNumber, model, eff
     return
   }
 
+  let toolLine = ''
+  const toolMarker = text.match(/\[dsh-tool:([A-Za-z0-9_-]+)\]/)
+  if (toolMarker) {
+    const toolName = toolMarker[1]
+    const response = await askClient('item/tool/call', {
+      supportedResultFormat: 'structuredContent',
+      threadId,
+      turnId,
+      callId: `call_${turnId}`,
+      namespace: null,
+      tool: toolName,
+      arguments: { text: 'from-codex' },
+    })
+    const toolText = response?.contentItems?.[0]?.text ?? JSON.stringify(response)
+    toolLine = `|tool=${toolText}|success=${response?.success}`
+  }
+
   send({ method: 'item/started', params: { threadId, turnId, item: { id: `cmd_${turnId}`, type: 'commandExecution', command: `echo ${text}`, cwd: '/tmp', status: 'inProgress' } } })
   send({ method: 'item/completed', params: { threadId, turnId, item: { id: `cmd_${turnId}`, type: 'commandExecution', command: `echo ${text}`, cwd: '/tmp', status: 'completed', exitCode: 0, aggregatedOutput: `out ${text}` } } })
 
@@ -93,7 +110,7 @@ async function runTurn({ threadId, turnId, text, resumed, turnNumber, model, eff
     decisionLine = `|decision=${result?.decision}`
   }
 
-  const finalText = `final:${text}|thread:${threadId}|turn:${turnNumber}${resumed ? '|[resumed]' : ''}${model ? `|model=${model}` : ''}${effort ? `|effort=${effort}` : ''}${decisionLine}`
+  const finalText = `final:${text}|thread:${threadId}|turn:${turnNumber}${resumed ? '|[resumed]' : ''}${model ? `|model=${model}` : ''}${effort ? `|effort=${effort}` : ''}${decisionLine}${toolLine}`
 
   send({ method: 'item/started', params: { threadId, turnId, item: { id: `comm_${turnId}`, type: 'agentMessage', text: '', phase: 'commentary' } } })
   send({ method: 'item/completed', params: { threadId, turnId, item: { id: `comm_${turnId}`, type: 'agentMessage', text: 'commentary: thinking', phase: 'commentary' } } })
@@ -175,7 +192,14 @@ function handleLine(line) {
   }
   if (method === 'thread/start') {
     const threadId = `thr_${state.nextThread++}`
-    state.threads[threadId] = { turns: 0, resumes: 0, cwd: params.cwd }
+    state.threads[threadId] = {
+      turns: 0,
+      resumes: 0,
+      cwd: params.cwd,
+      developerInstructions: params.developerInstructions ?? '',
+      dynamicToolNames: Array.isArray(params.dynamicTools) ? params.dynamicTools.map((tool) => tool?.name) : [],
+    }
+    state.requests.push({ method: 'thread/start', threadId, developerInstructions: params.developerInstructions ?? '', dynamicToolNames: state.threads[threadId].dynamicToolNames, dynamicTools: params.dynamicTools ?? [] })
     save()
     send({
       id,
@@ -197,6 +221,7 @@ function handleLine(line) {
       return
     }
     thread.resumes = (thread.resumes ?? 0) + 1
+    state.requests.push({ method: 'thread/resume', threadId: params.threadId, developerInstructions: params.developerInstructions ?? '' })
     save()
     send({
       id,
